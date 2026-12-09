@@ -26,7 +26,7 @@ PCP support is experimental. The following table shows the basic backend support
 | SFA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | 🟠 Partial compatibility (FULL not supported) | 🟠 Partial compatibility (MTP and DSpark) | ✅ Full compatibility (`MooncakeConnectorV1`, `MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
 | DSA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | — Not applicable | 🟠 Partial compatibility (FULL not supported) | 🟠 Partial compatibility (MTP and DSpark) | ✅ Full compatibility (`MooncakeHybridConnector`, `MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
 | DSA V4.1 | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | — Not applicable | 🟠 Partial compatibility (FULL not supported) | 🟠 Partial compatibility (DSpark) | ✅ Full compatibility (`MooncakeHybridConnector`, `MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
-| KDA + SFA/KPool (GLM-5.3-Flash) | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | Unverified | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | 🟠 Partial compatibility (MTP) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
+| KDA + SFA/KPool (GLM-5.3-Flash) | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | Unverified | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | 🟠 Partial compatibility (MTP) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector` non-layerwise, or layerwise MemCache on 950DT as described in the [DCP table](#decode-context-parallel)) | ✅ Full compatibility |
 | KDA + MLA (Kimi-K3) | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | Unverified | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | 🟠 Partial compatibility (DSpark) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
 | KDA + SFA (Kimi-K3.1-Pro) | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | Unverified | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | 🟠 Partial compatibility (DSpark) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
 | GDN + QSA + PLE (Qwen3.8-Flash-Next) | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | — Not applicable | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | 🟠 Partial compatibility (MTP) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (`AscendStoreConnector`, non-layerwise) | ✅ Full compatibility |
@@ -52,12 +52,16 @@ DCP supports eager and graph execution, prefix caching, chunked prefill, specula
 | 950PR&950DT Products | MLA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |
 | 950PR&950DT Products | GQA | ❌ Not supported | ❌ Not supported | ❌ Not supported | ❌ Not supported | ❌ Not supported | ❌ Not supported |
 | 950PR&950DT Products | SFA | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility | ✅ Full compatibility |
-| 950DT | KDA + SFA/KPool (GLM-5.3-Flash, experimental) | Chunked Prefill | Unverified | Eager Prefill with `FULL_DECODE_ONLY` on DCP1 Decode | `MooncakeConnectorV2` Pull | MTP; ReplaySSM requires DCP1 | Prefill TP1/PCP8/DCP8 |
+| 950DT | KDA + SFA/KPool (GLM-5.3-Flash) | ✅ Chunked Prefill | 🟠 Local HBM prefix caching requires aligned KDA checkpoints. See the layerwise MemCache evidence below for external reuse. | 🟠 Eager Prefill with `FULL_DECODE_ONLY` on the DCP1 Decode node | 🟠 `MooncakeConnectorV2` push with layerwise `AscendStoreConnector` (MemCache, three shared buffers) | 🟠 MTP; ReplaySSM requires DCP1 | 🟠 Prefill PP2/TP1/PCP4/DCP4, Decode PP1/TP1/DP8/PCP1/DCP1 |
 | 950PR&950DT Products | KDA + MLA (Kimi-K3) | ✅ Full compatibility | ✅ Full compatibility | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (DSpark) | Unverified |
 | 950PR&950DT Products | KDA + SFA (Kimi-K3.1-Pro) | ✅ Full compatibility | ✅ Full compatibility | 🟠 Partial compatibility (`FULL_DECODE_ONLY`) | ✅ Full compatibility (`MooncakeConnectorV2`) | 🟠 Partial compatibility (DSpark) | ✅ Full compatibility |
 
 - ✅ **Full compatibility**: Combining the feature with DCP is supported.
 - 🟠 **Partial compatibility**: Combining the feature with DCP is supported with the stated limitations.
+
+The 950DT GLM-5.3-Flash cold/repeat DRAM result at [`defe56c00`](https://github.com/vllm-project/vllm-ascend/commit/defe56c00f6619cac2165c1a815ede6d79c58dad) used the earlier **replicated** KPool indexer.
+With the **sharded** indexer at [`62a8c74ed`](https://github.com/vllm-project/vllm-ascend/commit/62a8c74edf52f4a2515f250a4194598db4b0dee6), local HBM prefix caching was disabled on both nodes. Each of 16 measured requests restored 8,704 tokens from the warmed DRAM prefix on Prefill and received all eight Mooncake producer ACKs.
+An identical-prompt comparison of generated tokens between a cold recomputation and an external hit is still unverified for the sharded layout.
 
 ## Usage { #usage }
 
@@ -180,7 +184,13 @@ When both PCP and DCP are enabled (`prefill_context_parallel_size>1` and `decode
 
 DCP reuses the ranks introduced by PCP and TP, so stacking DCP does not add ranks beyond the PCP world size. For example, `TP2 + PCP2 + DCP4` is a supported MLA/SFA topology.
 
-GLM-5.3-Flash stores completed indexer pools on the same DCP rank as their attention KV. Decode merges rank-local top-k pool candidates, expands them to global token indices and appends each query's unpooled tail. Prefill gathers the active compressed pages it needs for local queries. Use the same KPool layout on both P/D endpoints.
+GLM-5.3-Flash stores completed indexer pools on the same DCP rank as their
+attention KV. Decode exchanges only rank-local top-k pool candidates, then
+expands the selected pools to global token indices and appends the raw tail
+indices. Prefill temporarily gathers the active compressed pages for local
+query rows. The FP32 compressor tail retains its per-request layout.
+Use the same KPool layout on both P/D endpoints. AscendStore uses a new
+cache namespace for the DCP-sharded GLM layout.
 
 #### KV-cache Transfer
 

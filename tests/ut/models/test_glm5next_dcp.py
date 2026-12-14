@@ -255,6 +255,29 @@ def test_kpool_dcp_remaps_shared_mtp_buffer_and_preserves_padding(monkeypatch, d
         assert actual == expected + [-1] * (buffer_width - len(expected))
 
 
+def test_kpool_standalone_dcp_prefill_ignores_stale_kernel_pages():
+    builder = AscendIndexerKPoolMetadataBuilder(
+        _spec(64, 4), ["model.layers.0.indexer.k_cache"], _config(128, 2), torch.device("cpu")
+    )
+    metadata = SimpleNamespace(block_table=torch.tensor([[7, 3, 11, 99], [5, 91, 92, 93]], dtype=torch.int32))
+    common = SimpleNamespace(
+        pcp_context=None,
+        num_reqs=2,
+        num_actual_tokens=8,
+        max_query_len=5,
+        query_start_loc_cpu=torch.tensor([0, 5, 8]),
+        is_prefilling=torch.tensor([True, True]),
+        seq_lens=torch.tensor([257, 17], dtype=torch.int32),
+    )
+
+    builder._build_dcp_history(metadata, common)
+
+    # The first request has entered a new stripe cycle and only uses one
+    # kernel subpage there. The shorter request only uses its first subpage.
+    assert metadata.kv_gather_block_ids.tolist() == [3, 5, 7, 11]
+    assert metadata.block_table.tolist() == [[2, 0, 6, 4, 3, 0, 7, 0], [1, 0, 5, 0, 0, 0, 0, 0]]
+
+
 @pytest.mark.parametrize("has_local_queries", [True, False])
 def test_kpool_pcp_prefill_gathers_only_allocated_rank_local_pages(monkeypatch, has_local_queries):
     config = _config(256, 4)

@@ -30,6 +30,7 @@ from vllm.v1.attention.backend import (
     CommonAttentionMetadata,
     MultipleOf,
 )
+from vllm.v1.attention.backends.utils import get_dcp_local_seq_lens
 from vllm.v1.kv_cache_interface import MLAAttentionSpec
 
 from vllm_ascend.attention.context_parallel.sfa_dcp_utils import (
@@ -560,12 +561,21 @@ class AscendIndexerKPoolMetadataBuilder(AttentionMetadataBuilder):
             )
             global_counts = pcp_context.global_block_table_num_blocks[group_idx]
         local_table = get_sfa_dcp_local_block_table(metadata.block_table, common.num_reqs, self._dcp_local_cols)
+        interleave = self.vllm_config.parallel_config.cp_kv_cache_interleave_size
+        if global_table is None:
+            # Rank 0 owns the longest local prefix. Use its live kernel columns
+            # on every rank so all senders gather the same IDs, excluding stale tails.
+            local_seq_lens = get_dcp_local_seq_lens(
+                common.seq_lens[: common.num_reqs], self.dcp_size, dcp_rank=0, cp_kv_cache_interleave_size=interleave
+            )
+            global_table = local_table
+            global_counts = (local_seq_lens + self.kernel_block_size - 1) // self.kernel_block_size
         metadata.kv_gather_block_ids, metadata.block_table = build_sfa_dcp_compact_kv_metadata(
             local_table,
             self._dcp_columns,
             self.dcp_size,
             self.kernel_block_size,
-            self.vllm_config.parallel_config.cp_kv_cache_interleave_size,
+            interleave,
             global_dcp_block_table=global_table,
             global_dcp_num_blocks=global_counts,
         )

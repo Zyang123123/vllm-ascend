@@ -438,7 +438,7 @@ def test_kpool_dcp_history_uses_current_compact_metadata_api(monkeypatch, pcp):
     builder.kernel_block_size = 128
     builder.decode_threshold = 1
     builder.vllm_config = SimpleNamespace(parallel_config=SimpleNamespace(cp_kv_cache_interleave_size=128))
-    common = SimpleNamespace(pcp_context=None, num_reqs=1)
+    common = SimpleNamespace(pcp_context=None, num_reqs=1, seq_lens=torch.tensor([257], dtype=torch.int32))
     if pcp:
         common.pcp_cache_group_idx = 0
         common.pcp_context = SimpleNamespace(

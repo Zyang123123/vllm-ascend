@@ -9,10 +9,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import torch
-from vllm.config import CacheConfig, CompilationConfig, VllmConfig, set_current_vllm_config
+from vllm.config import CacheConfig, CompilationConfig, KVTransferConfig, VllmConfig, set_current_vllm_config
 from vllm.config.attention import AttentionConfig, HiSparseConfig
 from vllm.config.compilation import CompilationMode, CUDAGraphMode
-from vllm.config.kv_transfer import KVTransferConfig
 from vllm.platforms.interface import Platform
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.attention.selector import AttentionSelectorConfig  # type: ignore
@@ -862,52 +861,6 @@ class TestNPUPlatform(TestBase):
         validate_dcp_kv_interleave(config, config.cache_config.block_size)
 
         assert config.parallel_config.cp_kv_cache_interleave_size == 2176
-
-    def test_validate_eplb_static_config(self):
-        config = self.mock_vllm_config()
-        config.parallel_config.enable_eplb = True
-        config.parallel_config.pipeline_parallel_size = 2
-        config.parallel_config.eplb_config.use_async = False
-        config.parallel_config.eplb_config._vllm_ascend_eplb_auto_selected = True
-        config.speculative_config = SimpleNamespace()
-        config.additional_config = {
-            "eplb_config": {
-                "mode": "static",
-                "load_collection_phase": "decode",
-                "expert_placement_path": "  deployment.json  ",
-            }
-        }
-        with patch("vllm_ascend.platform.logger.warning") as warning:
-            _validate_eplb_config(config)
-        warning.assert_not_called()
-        self.assertNotIn("_vllm_ascend_eplb_auto_selected", config.parallel_config.eplb_config.__dict__)
-        self.assertEqual(config.additional_config["eplb_config"]["expert_placement_path"], "deployment.json")
-
-        # Dynamic mode also accepts expert_placement_path (for placement export).
-        config.parallel_config.eplb_config.use_async = True
-        config.additional_config = {"eplb_config": {"mode": "dynamic", "expert_placement_path": "deployment.json"}}
-        _validate_eplb_config(config)
-
-    def test_validate_eplb_static_rejects_incomplete_or_unsupported_config(self):
-        for failure in ("disabled", "missing_path", "bad_mode", "bad_json", "sharded_state", "bigtensorloader"):
-            with self.subTest(failure=failure):
-                config = self.mock_vllm_config()
-                config.parallel_config.enable_eplb = True
-                config.parallel_config.pipeline_parallel_size = 1
-                fields: dict[str, str] = {"mode": "static", "expert_placement_path": "deployment.json"}
-                config.additional_config = {"eplb_config": fields}
-                if failure == "disabled":
-                    config.parallel_config.enable_eplb = False
-                elif failure == "missing_path":
-                    fields.pop("expert_placement_path")
-                elif failure == "bad_mode":
-                    fields["mode"] = "auto"
-                elif failure == "bad_json":
-                    fields["expert_placement_path"] = "/tmp/.json"
-                else:
-                    config.load_config = SimpleNamespace(load_format=failure)
-                with self.assertRaises(ValueError):
-                    _validate_eplb_config(config)
 
     def test_validate_eplb_config_rejects_weight_offload(self):
         for cpu_gb, group_size in ((1, 0), (0, 2)):

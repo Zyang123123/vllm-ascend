@@ -60,11 +60,6 @@ DCP supports eager and graph execution, prefix caching, chunked prefill, specula
 - 🟠 **Partial compatibility**: Combining the feature with DCP is supported with the stated limitations.
 - ❌ **Not supported**: Combining the feature with DCP is not supported on the listed device and attention backend.
 
-On Ascend 950DT, GLM-5.3-Flash was validated with `FULL_DECODE_ONLY` in a standalone
-TP8 / PCP1 / DCP8 instance. The test used an eager MTP draft with five speculative
-tokens. Decode-only batches replayed full graphs. Batches containing both prefill
-and decode ran in eager mode.
-
 ## Usage { #usage }
 
 ### Prefill Context Parallel { #pcp-usage }
@@ -185,8 +180,6 @@ When both PCP and DCP are enabled (`prefill_context_parallel_size>1` and `decode
 - **GQA**: Decode Context Parallelism (DCP) is not supported for GQA models.
 
 DCP reuses the ranks introduced by PCP and TP, so stacking DCP does not add ranks beyond the PCP world size. For example, `TP2 + PCP2 + DCP4` is a supported MLA/SFA topology.
-
-GLM-5.3-Flash shards completed KPool indexer pages with their attention KV. When local prefix caching is enabled, chunked prefill retains KDA checkpoints at reusable hash-block boundaries inside a DCP attention page. The experimental GLM configuration targets 950DT.
 
 #### KV-cache Transfer { #kv-cache-transfer }
 

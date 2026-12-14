@@ -216,7 +216,10 @@ def sparse_mla(
         # Layers whose shapes or quantization differ fall back to per-layer
         # builds through the signature check below.
         signature = (hif8, query.shape[0], query.shape[1], query.shape[2], sorted_indices.shape[-1])
-        cached = getattr(metadata, "smla_plan_cache", None)
+        # DCP remaps each layer's selected keys to its owner ranks. Identical
+        # tensor shapes can therefore have different local Top-K lengths.
+        cache_plan = not return_lse and getattr(metadata, "dcp_context", None) is None
+        cached = getattr(metadata, "smla_plan_cache", None) if cache_plan else None
         if cached is not None and cached[0] == signature:
             plan, cu_seqlens_q = cached[1], cached[2]
         else:
@@ -246,7 +249,8 @@ def sparse_mla(
                 topk_length,
                 hif8=hif8,
             )
-            metadata.smla_plan_cache = (signature, plan, cu_seqlens_q)  # type: ignore[attr-defined]
+            if cache_plan:
+                metadata.smla_plan_cache = (signature, plan, cu_seqlens_q)  # type: ignore[attr-defined]
         # SFA supplies its own sparse mask. The DSA adapter strips decode indices.
         attention_op, _ = _get_sparse_flash_mla_ops()
         quant_kwargs = {}

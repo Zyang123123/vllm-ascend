@@ -96,13 +96,17 @@ def _assert_bf16_nope_attention(group, config, device):
         smla_sinks=torch.full((local_heads,), SMLA_DEFAULT_SINK_VALUE, dtype=torch.float32, device=device),
     )
     scale = head_dim**-0.5
-    expected = sparse_mla(queries, cache, indices, metadata, scale)
+    expected = sparse_mla(queries, cache, indices, metadata, scale).cpu()
+    # The keyless shard contributes half the sink mass. Require a nonzero
+    # reference signal so dropping that mass cannot pass as an all-zero match.
+    assert expected[0].float().abs().mean().item() > 0.2
 
     local_cache = cache[:2] if rank == 0 else torch.stack((torch.zeros_like(cache[0]), cache[2]))
+    local_slots = [7, -1] if rank == 0 else [-1, block_size + 7]
     dcp_metadata = replace(
         metadata,
         dcp_context=DCPContext(
-            slot_mapping=slot_mapping,
+            slot_mapping=torch.tensor(local_slots, dtype=torch.int32, device=device),
             block_table=torch.tensor([[0], [1]], dtype=torch.int32, device=device),
             seq_lens=torch.tensor(local_seq_lens, dtype=torch.int32, device=device),
             smla_sinks=torch.full(
@@ -128,7 +132,7 @@ def _assert_bf16_nope_attention(group, config, device):
 
     expected_local_topk = torch.tensor([[3 if rank == 0 else 0], [2]], dtype=torch.int32)
     torch.testing.assert_close(dcp_metadata.smla_topk_length.cpu(), expected_local_topk)
-    torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-2, atol=1e-2)
 
 
 def _check_dcp(rank, port, check):
@@ -152,7 +156,8 @@ def test_merged_dcp_pool_ids_expand_to_tokens_and_per_query_tails():
 
 
 @pytest.mark.skipif(get_ascend_device_type() != AscendDeviceType.A5, reason="requires Ascend A5 BF16 SparseFlashMla")
-def test_bf16_nope_dcp_attention_matches_dcp1_with_empty_shard():
+def test_bf16_nope_dcp_attention_matches_dcp1_with_empty_shard(monkeypatch):
+    monkeypatch.setenv("HCCL_OP_EXPANSION_MODE", "CCU_SCHED")
     _run_two_card_check(_assert_bf16_nope_attention)
 
 

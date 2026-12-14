@@ -1587,9 +1587,7 @@ def test_sfa_dcp_builds_replicated_block_table_view() -> None:
     ],
     ids=["standalone-kpool", "replicated-indexer", "pcp-kpool", "connector-kpool"],
 )
-def test_sfa_dcp_metadata_keeps_standalone_kpool_addresses_local(
-    has_kpool, use_pcp, use_connector, expect_replicated
-):
+def test_sfa_dcp_metadata_keeps_standalone_kpool_addresses_local(has_kpool, use_pcp, use_connector, expect_replicated):
     builder = _make_builder()
     builder.use_pcp = use_pcp
     builder.use_dcp = True

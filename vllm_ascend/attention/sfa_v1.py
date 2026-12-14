@@ -230,7 +230,10 @@ def sparse_mla(
             valid = metadata.smla_valid_mask[: query.shape[0]]
             topk_length.copy_((sorted_indices >= 0).sum(dim=-1, dtype=torch.int32).masked_fill(~valid, 0))
             cu_seqlens_q = metadata.query_start_loc
-            if query.shape[0] != metadata.smla_topk_length.shape[0] or getattr(metadata, "dcp_context", None) is not None:
+            if (
+                query.shape[0] != metadata.smla_topk_length.shape[0]
+                or getattr(metadata, "dcp_context", None) is not None
+            ):
                 # DCP dummy requests and graph padding can extend beyond the local query.
                 cu_seqlens_q = cu_seqlens_q.clamp(max=query.shape[0])
             plan = build_smla_metadata(

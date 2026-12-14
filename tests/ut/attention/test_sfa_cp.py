@@ -1578,6 +1578,73 @@ def test_sfa_dcp_builds_replicated_block_table_view() -> None:
 
 
 @pytest.mark.parametrize(
+    ("has_kpool", "use_pcp", "use_connector", "expect_replicated"),
+    [
+        (True, False, False, False),
+        (False, False, False, True),
+        (True, True, False, True),
+        (True, False, True, True),
+    ],
+    ids=["standalone-kpool", "replicated-indexer", "pcp-kpool", "connector-kpool"],
+)
+def test_sfa_dcp_metadata_keeps_standalone_kpool_addresses_local(
+    has_kpool, use_pcp, use_connector, expect_replicated
+):
+    builder = _make_builder()
+    builder.use_pcp = use_pcp
+    builder.use_dcp = True
+    builder.decode_threshold = 1
+    builder.dcp_local_seq_lens_buf = torch.empty(2, dtype=torch.int32)
+    text_config = SimpleNamespace(index_topk=2048)
+    if has_kpool:
+        text_config.index_kpool = 4
+    builder.vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(hf_text_config=text_config),
+        parallel_config=SimpleNamespace(decode_context_parallel_size=2),
+        kv_transfer_config=SimpleNamespace(is_kv_consumer=False) if use_connector else None,
+    )
+    original_table = torch.tensor([[8, 9, 0], [12, 13, 0]], dtype=torch.int32)
+    local_table = original_table[:, :2]
+    slots = torch.tensor([32, -1])
+    replicated_table = torch.tensor([[8, 8, 9, 9], [12, 12, 13, 13]], dtype=torch.int32)
+    replicated_slots = torch.tensor([32, 33])
+    common = SimpleNamespace(
+        max_query_len=1,
+        num_reqs=2,
+        num_actual_tokens=2,
+        num_input_tokens=2,
+        query_start_loc_cpu=torch.tensor([0, 1, 2], dtype=torch.int32),
+        is_prefilling=torch.zeros(2, dtype=torch.bool),
+        slot_mapping=slots,
+        block_table_tensor=original_table,
+        seq_lens=torch.tensor([8, 12], dtype=torch.int32),
+        dcp_local_seq_lens=torch.tensor([4, 8], dtype=torch.int32),
+    )
+
+    def build_metadata():
+        metadata = AscendSFADCPMetadata.__new__(AscendSFADCPMetadata)
+        metadata.block_table = common.block_table_tensor
+        metadata.slot_mapping = common.slot_mapping
+        return metadata
+
+    with (
+        patch.object(builder, "_get_dcp_local_block_table", return_value=local_table),
+        patch.object(builder, "_build_block_table_replicated_view", return_value=replicated_table) as build_table,
+        patch.object(builder, "_build_slot_mapping_replicated_view", return_value=replicated_slots) as build_slots,
+    ):
+        metadata = builder._build_with_metadata_view(common, build_metadata)
+
+    assert metadata.block_table is (replicated_table if expect_replicated else local_table)
+    assert metadata.slot_mapping is (replicated_slots if expect_replicated else slots)
+    assert build_table.call_count == build_slots.call_count == int(expect_replicated)
+    assert metadata.dcp_context.block_table is local_table
+    assert metadata.dcp_context.slot_mapping is slots
+    torch.testing.assert_close(metadata.dcp_context.seq_lens, common.dcp_local_seq_lens)
+    assert common.block_table_tensor is original_table
+    assert common.slot_mapping is slots
+
+
+@pytest.mark.parametrize(
     "is_consumer,is_producer,recompute", [(True, False, True), (True, False, False), (False, True, True)]
 )
 @pytest.mark.parametrize("query_lens", [[1, 1], [3, 3], [3, 5]])

@@ -49,6 +49,7 @@ from vllm_ascend.utils import (
     enable_sfa_dcp_force_tmajor_restore,
     enable_sfa_dcp_sharded_indexer,
     is_pd_decode_recompute_scheduler_enabled,
+    model_uses_kpool_indexer,
 )
 
 
@@ -343,17 +344,27 @@ class AscendSFADCPMetadataBuilder(
         full_dcp_block_table = common_attn_metadata.block_table_tensor
         num_reqs = common_attn_metadata.num_reqs
         dcp_block_table = self._get_dcp_local_block_table(full_dcp_block_table, num_reqs)
-        block_table_replicated_view = self._build_block_table_replicated_view(
-            dcp_block_table,
-            common_attn_metadata.seq_lens,
+        block_table_view = dcp_block_table
+        slot_mapping_view = dcp_slot_mapping
+        # Standalone KPool builds its own indexer metadata. SFA uses its
+        # DCP-local table and owner-masked write slots in this case.
+        use_replicated_view = (
+            not model_uses_kpool_indexer(self.vllm_config.model_config)
+            or self.use_pcp
+            or self.vllm_config.kv_transfer_config is not None
         )
-        slot_mapping_replicated_view = self._build_slot_mapping_replicated_view(
-            common_attn_metadata,
-            block_table_replicated_view,
-        )
+        if use_replicated_view:
+            block_table_view = self._build_block_table_replicated_view(
+                dcp_block_table,
+                common_attn_metadata.seq_lens,
+            )
+            slot_mapping_view = self._build_slot_mapping_replicated_view(
+                common_attn_metadata,
+                block_table_view,
+            )
 
-        common_attn_metadata.slot_mapping = slot_mapping_replicated_view
-        common_attn_metadata.block_table_tensor = block_table_replicated_view
+        common_attn_metadata.slot_mapping = slot_mapping_view
+        common_attn_metadata.block_table_tensor = block_table_view
         try:
             metadata = build_metadata()
         finally:

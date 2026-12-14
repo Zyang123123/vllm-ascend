@@ -61,8 +61,9 @@ DCP supports eager and graph execution, prefix caching, chunked prefill, specula
 - ❌ **Not supported**: Combining the feature with DCP is not supported on the listed device and attention backend.
 
 On Ascend 950DT, GLM-5.3-Flash was validated with `FULL_DECODE_ONLY` in a standalone
-TP8 / PCP1 / DCP8 instance. Decode-only batches replayed full graphs. Batches containing
-both prefill and decode ran in eager mode.
+TP8 / PCP1 / DCP8 instance. The test used an eager MTP draft with five speculative
+tokens. Decode-only batches replayed full graphs. Batches containing both prefill
+and decode ran in eager mode.
 
 ## Usage { #usage }
 

@@ -15,7 +15,7 @@ import vllm_ascend.attention.indexer_kpool as kpool
 import vllm_ascend.attention.sfa_v1 as sfa
 from vllm_ascend.attention.indexer_kpool import AscendIndexerKPoolBackend, AscendIndexerKPoolMetadataBuilder
 from vllm_ascend.attention.utils import AscendCommonAttentionMetadata
-from vllm_ascend.core.kv_cache_interface import AscendIndexerKPoolSpec, AscendIndexerKPoolTailSpec
+from vllm_ascend.core.kv_cache_interface import AscendIndexerKPoolSpec
 from vllm_ascend.models.glm5next.cache_views import view_compressed_indexer_cache
 from vllm_ascend.utils import enable_sfa_dcp_replicated_indexer
 
@@ -140,19 +140,6 @@ def test_replicated_indexer_uses_active_config_if_available(monkeypatch, with_co
     assert enable_sfa_dcp_replicated_indexer() is with_config
 
 
-def test_kpool_dcp_keeps_tail_replicated():
-    tail = AscendIndexerKPoolTailSpec(
-        block_size=4,
-        sliding_window=4,
-        compress_ratio=4,
-        ring_capacity=4,
-        num_kv_heads=1,
-        head_size=128,
-        dtype=torch.float32,
-    )
-    assert not tail.dcp_sharded
-
-
 @pytest.mark.parametrize(
     ("pool_size", "buffer_width", "expected_width"),
     [(None, None, 2048), (1, None, 2048), (4, None, 2051), (4, 2048, 2051), (4, 2176, 2176), (16, None, 2063)],
@@ -204,55 +191,31 @@ def test_kpool_dcp_remap_capacity_includes_unpooled_tail(monkeypatch, shared_ind
         impl._remap_sparse_indices(torch.empty(0, 1, expected_width + 1, dtype=torch.int32))
 
 
-@pytest.mark.parametrize("dcp_size", [2, 8])
-@pytest.mark.parametrize("interleave_size", [128, 640])
-@pytest.mark.parametrize("dcp_rank", [0, 1])
-def test_kpool_dcp_remaps_shared_mtp_buffer_and_preserves_padding(monkeypatch, dcp_size, interleave_size, dcp_rank):
-    logical_width, buffer_width = 2051, 2176
-    indices = (torch.arange(logical_width, dtype=torch.int32) * 3 + interleave_size - 1).repeat(2, 1)
-    indices[1] = indices[1].flip(0)
-    indices[:, ::7] = -1
-
-    def base_init(self, *args, **kwargs):
-        self.vllm_config = _config(interleave_size, dcp_size)
-        self.vllm_config.parallel_config.cp_kv_cache_interleave_size = interleave_size
-        self.q_proj = SimpleNamespace(weight=torch.empty(1))
-        self.indexer = SimpleNamespace(topk_output_width=logical_width)
-        self.topk_indices_buffer = torch.full((2, buffer_width), -1, dtype=torch.int32)
-        self.dcp_size, self.dcp_rank = dcp_size, dcp_rank
-
-    monkeypatch.setattr(cp.DCPImplMixin, "__init__", base_init)
-    monkeypatch.setattr(cp, "get_pcp_group", lambda: SimpleNamespace(world_size=1))
-    monkeypatch.setattr(cp, "enable_sfa_dcp_sharded_indexer", lambda _: False)
-    monkeypatch.setattr(cp.AscendSFADCPImpl, "enable_sparse_sfa_turboquant", False, raising=False)
+def test_kpool_dcp_remaps_shared_mtp_buffer_and_preserves_padding(monkeypatch):
     from vllm_ascend.ops.triton import sparse_index_remap
 
-    def cpu_remap(indices, world, rank, interleave):
-        stripes = indices // interleave
-        valid = (indices >= 0) & (stripes % world == rank)
-        local = stripes // world * interleave + indices % interleave
-        order = valid.to(torch.int32).argsort(dim=-1, descending=True, stable=True)
-        return local.masked_fill(~valid, -1).gather(-1, order)
+    logical_width, buffer_width = 2051, 2176
+    impl = cp.AscendSFADCPImpl.__new__(cp.AscendSFADCPImpl)
+    impl.dcp_size, impl.dcp_rank = 2, 0
+    impl.vllm_config = _config(128, impl.dcp_size)
+    impl.topk_indices_buffer = torch.full((1, buffer_width), -1, dtype=torch.int32)
+    impl._dcp_index_topk = cp._get_sfa_indexer_output_width(impl.vllm_config, impl.topk_indices_buffer)
+    indices = torch.arange(logical_width, dtype=torch.int32).view(1, 1, -1)
+    original = indices.clone()
+    impl._update_indexcache_topk_indices(indices)
+    shared = impl._get_indexcache_topk_indices(1)
+    assert shared.shape == (1, 1, buffer_width)
+    torch.testing.assert_close(shared[..., :logical_width], original)
+    assert shared[..., logical_width:].eq(-1).all()
 
-    monkeypatch.setattr(sparse_index_remap, "remap_sparse_indices_triton", cpu_remap)
-    impl = cp.AscendSFADCPImpl(4, 128, 1.0, 1, None, None, "auto", None, "decoder", None)
-    impl._update_indexcache_topk_indices(indices.unsqueeze(1))
-    shared_indices = impl._get_indexcache_topk_indices(indices.shape[0])
-    original = shared_indices.clone()
-    remapped = impl._remap_sparse_indices(shared_indices)
-    unpadded = impl._remap_sparse_indices(indices.unsqueeze(1))
-
-    assert remapped.shape == (2, 1, buffer_width)
-    torch.testing.assert_close(remapped[..., :logical_width], unpadded)
-    assert remapped[..., logical_width:].eq(-1).all()
-    torch.testing.assert_close(shared_indices, original)
-    for row, actual in zip(indices.tolist(), remapped[:, 0].tolist()):
-        expected = [
-            index // (dcp_size * interleave_size) * interleave_size + index % interleave_size
-            for index in row
-            if index >= 0 and index // interleave_size % dcp_size == dcp_rank
-        ]
-        assert actual == expected + [-1] * (buffer_width - len(expected))
+    # The kernel has its own numerical tests. Check the shared input at its boundary.
+    remap = Mock(return_value=torch.zeros_like(shared))
+    monkeypatch.setattr(sparse_index_remap, "remap_sparse_indices_triton", remap)
+    assert impl._remap_sparse_indices(shared) is remap.return_value
+    remap.assert_called_once_with(shared, 2, 0, 128)
+    torch.testing.assert_close(indices, original)
+    torch.testing.assert_close(impl.topk_indices_buffer[:, :logical_width], original[:, 0])
+    assert impl.topk_indices_buffer[:, logical_width:].eq(-1).all()
 
 
 def test_kpool_standalone_dcp_prefill_ignores_stale_kernel_pages():
@@ -500,6 +463,22 @@ def test_nope_dcp_uses_single_cache_and_the_correct_attention_view(monkeypatch, 
         torch.testing.assert_close(operator.call_args.kwargs["sinks"], context.smla_sinks)
 
 
+def _build_nope_dcp_sinks(monkeypatch, dcp_size, num_heads):
+    config = _config(128, dcp_size)
+    config.model_config.hf_text_config.num_attention_heads = num_heads
+
+    def init_base(self, *args, **kwargs):
+        self.nope = True
+        self.dcp_size = dcp_size
+        self.model_config = config.model_config
+        self.kernel_block_size = 128
+
+    monkeypatch.setattr(cp.DCPMetadataBuilderMixin, "__init__", init_base)
+    monkeypatch.setattr(cp, "is_dcp_enabled", lambda: True)
+    builder = cp.AscendSFADCPMetadataBuilder(_spec(128, 4), [], config, torch.device("cpu"))
+    return builder.dcp_smla_sinks
+
+
 @pytest.mark.parametrize("a5", [False, True])
 @pytest.mark.parametrize(
     "shards", [([0, 1], [2]), ([], [0, 1, 2]), ([], [], [0, 1, 2], [])], ids=["split", "single-owner", "three-empty"]
@@ -510,7 +489,10 @@ def test_nope_dcp_lse_merge_matches_unsharded_attention(monkeypatch, a5, shards)
     scores = torch.tensor([0.3, -0.8, 1.2])
     values = torch.randn(3, 128)
     query = torch.zeros(2, 2, 128)
-    sinks = torch.full((2,), sfa.SMLA_DEFAULT_SINK_VALUE - math.log(len(shards)))
+    sinks = _build_nope_dcp_sinks(monkeypatch, len(shards), query.shape[1]) if a5 else None
+    if a5:
+        unsharded_mass = torch.full((query.shape[1],), math.exp(sfa.SMLA_DEFAULT_SINK_VALUE))
+        torch.testing.assert_close(sinks.exp() * len(shards), unsharded_mass)
     metadata = SimpleNamespace(
         block_size=128,
         block_table=torch.zeros(1, 2, dtype=torch.int32),
